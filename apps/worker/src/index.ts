@@ -1,4 +1,5 @@
 import { Queue, Worker } from "bullmq";
+import net from "node:net";
 import { AIGateway, DeterministicFallbackProvider, OpenAIProvider } from "@da/ai-gateway";
 
 const redisUrl = process.env.REDIS_URL ?? "redis://localhost:6379";
@@ -12,9 +13,47 @@ const createGateway = (): AIGateway => {
   return new AIGateway(new DeterministicFallbackProvider());
 };
 
+const canReachRedis = async (urlString: string, timeoutMs = 1200): Promise<boolean> => {
+  try {
+    const parsed = new URL(urlString);
+    const host = parsed.hostname || "localhost";
+    const port = parsed.port ? Number(parsed.port) : 6379;
+
+    return await new Promise<boolean>((resolve) => {
+      const socket = net.createConnection({ host, port });
+      let settled = false;
+
+      const finish = (ok: boolean): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        socket.destroy();
+        resolve(ok);
+      };
+
+      socket.setTimeout(timeoutMs);
+      socket.once("connect", () => finish(true));
+      socket.once("timeout", () => finish(false));
+      socket.once("error", () => finish(false));
+    });
+  } catch {
+    return false;
+  }
+};
+
 const start = async (): Promise<void> => {
   const gateway = createGateway();
   const connection = { url: redisUrl };
+  const redisAvailable = await canReachRedis(redisUrl);
+
+  if (!redisAvailable) {
+    console.warn(
+      `Redis unavailable at ${redisUrl}. Worker is running in no-op mode. Start Redis to enable background jobs.`
+    );
+    return;
+  }
+
   try {
     const tutorQueue = new Queue("tutor-jobs", { connection });
     const analyticsQueue = new Queue("analytics-jobs", { connection });
@@ -57,9 +96,15 @@ const start = async (): Promise<void> => {
     tutorWorker.on("completed", (job) => {
       console.log(`Tutor job completed: ${job.id}`);
     });
+    tutorWorker.on("error", (error) => {
+      console.error(`Tutor worker error: ${error.message}`);
+    });
 
     analyticsWorker.on("completed", (job) => {
       console.log(`Analytics job completed: ${job.id}`);
+    });
+    analyticsWorker.on("error", (error) => {
+      console.error(`Analytics worker error: ${error.message}`);
     });
 
     await tutorQueue.add("warmup", {
@@ -76,7 +121,8 @@ const start = async (): Promise<void> => {
 
     console.log("Worker online and listening for jobs.");
   } catch (error) {
-    console.error("Worker started without Redis connection. Background jobs disabled.", error);
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`Worker failed to initialize Redis queues: ${message}`);
   }
 };
 
