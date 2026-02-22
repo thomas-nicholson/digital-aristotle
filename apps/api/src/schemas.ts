@@ -19,6 +19,11 @@ export const diagnosticStartSchema = z.object({
   skillIds: z.array(z.string()).optional()
 });
 
+export const placementStartSchema = z.object({
+  userId: z.string(),
+  questionCount: z.number().int().min(4).max(20).default(8)
+});
+
 export const diagnosticSubmitSchema = z.object({
   userId: z.string(),
   attempts: z.array(

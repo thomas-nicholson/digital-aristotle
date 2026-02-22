@@ -15,6 +15,9 @@
 
 - `POST /diagnostic/start`
 - `POST /diagnostic/:diagnosticId/submit`
+- `POST /placement/start`
+- `POST /placement/:placementTestId/submit`
+- `GET /progression/tree?userId=...`
 - `POST /session/start`
 - `POST /attempts`
 - `GET /review/queue?userId=...`

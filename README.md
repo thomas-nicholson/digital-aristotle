@@ -6,6 +6,8 @@ Open-source AI-powered educational platform MVP.
 
 - Hosted-first web app and API for high-school math (Common Core aligned starter data)
 - Adaptive practice with mastery scoring
+- Placement test to estimate starting level
+- Curriculum progression tree with locked/unlocked/in-progress/mastered states
 - Spaced repetition review queue
 - Interleaved practice session generation
 - AI tutoring endpoint with provider abstraction and deterministic fallback

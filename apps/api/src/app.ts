@@ -22,6 +22,7 @@ import {
   diagnosticStartSchema,
   diagnosticSubmitSchema,
   loginSchema,
+  placementStartSchema,
   sessionStartSchema,
   signupSchema,
   streakCheckinSchema,
@@ -37,6 +38,37 @@ export interface CreateAppOptions {
 const normalizeAnswer = (value: string): string => value.trim().toLowerCase().replace(/\s+/g, " ");
 
 const validateUser = (store: InMemoryStore, userId: string): boolean => store.users.has(userId);
+
+type SkillNodeStatus = "locked" | "available" | "in_progress" | "mastered";
+
+interface SkillTreeNode {
+  skillId: string;
+  title: string;
+  code: string;
+  prerequisites: string[];
+  masteryScore: number;
+  status: SkillNodeStatus;
+}
+
+const inferLearnerBand = (masteryScores: number[]): "beginner" | "developing" | "proficient" | "advanced" => {
+  if (masteryScores.length === 0) {
+    return "beginner";
+  }
+
+  const average = masteryScores.reduce((sum, score) => sum + score, 0) / masteryScores.length;
+  if (average >= 0.85) {
+    return "advanced";
+  }
+  if (average >= 0.65) {
+    return "proficient";
+  }
+  if (average >= 0.4) {
+    return "developing";
+  }
+  return "beginner";
+};
+
+const prerequisiteUnlockThreshold = 0.6;
 
 export const createApp = (options: CreateAppOptions = {}) => {
   const config = options.config ?? loadConfig();
@@ -59,6 +91,113 @@ export const createApp = (options: CreateAppOptions = {}) => {
   app.register(jwt, {
     secret: config.JWT_SECRET
   });
+
+  const getMasteryScore = (userId: string, skillId: string): number =>
+    store.getMastery(userId, skillId)?.score ?? 0;
+
+  const isSkillMastered = (userId: string, skillId: string): boolean =>
+    getMasteryScore(userId, skillId) >= masteryThreshold;
+
+  const isSkillUnlocked = (userId: string, skillId: string): boolean => {
+    const skill = getSkillById(skillId);
+    if (!skill) {
+      return false;
+    }
+    return skill.prerequisites.every((prereqId) => getMasteryScore(userId, prereqId) >= prerequisiteUnlockThreshold);
+  };
+
+  const buildProgressionTree = (userId: string): {
+    recommendedSkillId?: string;
+    learnerBand: "beginner" | "developing" | "proficient" | "advanced";
+    nodes: SkillTreeNode[];
+  } => {
+    const nodes = catalog.skills
+      .map((skill) => {
+        const masteryScore = getMasteryScore(userId, skill.id);
+        const mastered = masteryScore >= masteryThreshold;
+        const unlocked = isSkillUnlocked(userId, skill.id);
+
+        let status: SkillNodeStatus = "locked";
+        if (mastered) {
+          status = "mastered";
+        } else if (unlocked && masteryScore > 0.25) {
+          status = "in_progress";
+        } else if (unlocked) {
+          status = "available";
+        }
+
+        return {
+          skillId: skill.id,
+          title: skill.title,
+          code: skill.code,
+          prerequisites: skill.prerequisites,
+          masteryScore,
+          status
+        };
+      })
+      .sort((a, b) => {
+        if (a.prerequisites.length !== b.prerequisites.length) {
+          return a.prerequisites.length - b.prerequisites.length;
+        }
+        return a.code.localeCompare(b.code);
+      });
+
+    const recommended =
+      nodes.find((node) => node.status === "in_progress") ?? nodes.find((node) => node.status === "available");
+    const masteryScores = nodes.filter((node) => node.masteryScore > 0).map((node) => node.masteryScore);
+
+    return {
+      ...(recommended ? { recommendedSkillId: recommended.skillId } : {}),
+      learnerBand: inferLearnerBand(masteryScores),
+      nodes
+    };
+  };
+
+  const applyAttemptBatch = (
+    userId: string,
+    attempts: Array<{
+      questionId: string;
+      answer: string;
+      confidence: 1 | 2 | 3 | 4 | 5;
+      responseTimeMs: number;
+    }>
+  ): Array<{ skillId: string; score: number; mastered: boolean }> => {
+    const updates: Array<{ skillId: string; score: number; mastered: boolean }> = [];
+
+    for (const rawAttempt of attempts) {
+      const question = catalog.questions.find((item) => item.id === rawAttempt.questionId);
+      if (!question) {
+        continue;
+      }
+
+      const correct = normalizeAnswer(rawAttempt.answer) === normalizeAnswer(question.answer);
+      const attempt = store.recordAttempt({
+        userId,
+        question,
+        submittedAnswer: rawAttempt.answer,
+        confidence: rawAttempt.confidence,
+        responseTimeMs: rawAttempt.responseTimeMs,
+        correct
+      });
+
+      const currentMastery = store.getMastery(userId, question.skillId) ?? createDefaultMastery(question.skillId);
+      const nextMastery = updateMasteryState(currentMastery, store.toAttemptInput(attempt, question.difficulty));
+      store.setMastery(userId, nextMastery);
+
+      const currentSchedule = store.getSchedule(userId, question.skillId) ?? defaultReviewSchedule(question.skillId);
+      const quality = qualityFromAttempt(correct, rawAttempt.confidence);
+      const nextSchedule = updateReviewSchedule(currentSchedule, quality);
+      store.setSchedule(userId, nextSchedule);
+
+      updates.push({
+        skillId: question.skillId,
+        score: nextMastery.score,
+        mastered: nextMastery.score >= masteryThreshold
+      });
+    }
+
+    return updates;
+  };
 
   app.get("/health", async () => ({ status: "ok", timestamp: new Date().toISOString() }));
 
@@ -159,6 +298,42 @@ export const createApp = (options: CreateAppOptions = {}) => {
     return { diagnosticId: diagnostic.id, questions: selectedQuestions };
   });
 
+  app.post("/placement/start", async (request, reply) => {
+    const parsed = placementStartSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.flatten() });
+    }
+
+    const { userId, questionCount } = parsed.data;
+    if (!validateUser(store, userId)) {
+      return reply.code(404).send({ error: "User not found" });
+    }
+
+    const bySkill = catalog.skills.flatMap((skill) => {
+      const questions = getQuestionsForSkill(skill.id);
+      const first = questions.at(0);
+      return first ? [first] : [];
+    });
+
+    const seen = new Set<string>();
+    const selectedQuestions = [...bySkill, ...catalog.questions]
+      .filter((question) => {
+        if (seen.has(question.id)) {
+          return false;
+        }
+        seen.add(question.id);
+        return true;
+      })
+      .slice(0, questionCount);
+
+    const diagnostic = store.createDiagnostic(
+      userId,
+      selectedQuestions.map((question) => question.id)
+    );
+
+    return { placementTestId: diagnostic.id, questions: selectedQuestions };
+  });
+
   app.post<{ Params: { diagnosticId: string } }>("/diagnostic/:diagnosticId/submit", async (request, reply) => {
     const parsed = diagnosticSubmitSchema.safeParse(request.body);
     if (!parsed.success) {
@@ -174,43 +349,45 @@ export const createApp = (options: CreateAppOptions = {}) => {
       return reply.code(403).send({ error: "Diagnostic does not belong to this user" });
     }
 
-    const updates: Array<{ skillId: string; score: number; mastered: boolean }> = [];
+    const updates = applyAttemptBatch(parsed.data.userId, parsed.data.attempts);
+    const progression = buildProgressionTree(parsed.data.userId);
 
-    for (const rawAttempt of parsed.data.attempts) {
-      const question = catalog.questions.find((item) => item.id === rawAttempt.questionId);
-      if (!question) {
-        continue;
-      }
+    return { updates, progression };
+  });
 
-      const correct = normalizeAnswer(rawAttempt.answer) === normalizeAnswer(question.answer);
-      const attempt = store.recordAttempt({
-        userId: parsed.data.userId,
-        question,
-        submittedAnswer: rawAttempt.answer,
-        confidence: rawAttempt.confidence,
-        responseTimeMs: rawAttempt.responseTimeMs,
-        correct
-      });
-
-      const currentMastery =
-        store.getMastery(parsed.data.userId, question.skillId) ?? createDefaultMastery(question.skillId);
-      const nextMastery = updateMasteryState(currentMastery, store.toAttemptInput(attempt, question.difficulty));
-      store.setMastery(parsed.data.userId, nextMastery);
-
-      const currentSchedule =
-        store.getSchedule(parsed.data.userId, question.skillId) ?? defaultReviewSchedule(question.skillId);
-      const quality = qualityFromAttempt(correct, rawAttempt.confidence);
-      const nextSchedule = updateReviewSchedule(currentSchedule, quality);
-      store.setSchedule(parsed.data.userId, nextSchedule);
-
-      updates.push({
-        skillId: question.skillId,
-        score: nextMastery.score,
-        mastered: nextMastery.score >= masteryThreshold
-      });
+  app.post<{ Params: { placementTestId: string } }>("/placement/:placementTestId/submit", async (request, reply) => {
+    const parsed = diagnosticSubmitSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({ error: parsed.error.flatten() });
     }
 
-    return { updates };
+    const diagnostic = store.diagnostics.get(request.params.placementTestId);
+    if (!diagnostic) {
+      return reply.code(404).send({ error: "Placement test not found" });
+    }
+
+    if (diagnostic.userId !== parsed.data.userId) {
+      return reply.code(403).send({ error: "Placement test does not belong to this user" });
+    }
+
+    const updates = applyAttemptBatch(parsed.data.userId, parsed.data.attempts);
+    const progression = buildProgressionTree(parsed.data.userId);
+
+    return {
+      updates,
+      recommendedSkillId: progression.recommendedSkillId,
+      learnerBand: progression.learnerBand,
+      progression
+    };
+  });
+
+  app.get<{ Querystring: { userId: string } }>("/progression/tree", async (request, reply) => {
+    const userId = request.query.userId;
+    if (!userId || !validateUser(store, userId)) {
+      return reply.code(400).send({ error: "Valid userId query param required" });
+    }
+
+    return buildProgressionTree(userId);
   });
 
   app.post("/session/start", async (request, reply) => {
@@ -227,6 +404,15 @@ export const createApp = (options: CreateAppOptions = {}) => {
     const targetSkill = getSkillById(targetSkillId);
     if (!targetSkill) {
       return reply.code(404).send({ error: "Target skill not found" });
+    }
+
+    const unlocked = isSkillUnlocked(userId, targetSkillId);
+    if (!unlocked) {
+      return reply.code(403).send({
+        error: "Skill is locked. Complete prerequisites first.",
+        requiredPrerequisites: targetSkill.prerequisites,
+        progression: buildProgressionTree(userId)
+      });
     }
 
     const adjacent = targetSkill.prerequisites;
