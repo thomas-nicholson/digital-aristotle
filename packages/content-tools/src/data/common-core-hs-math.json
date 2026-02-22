@@ -1,0 +1,73 @@
+{
+  "skills": [
+    {
+      "id": "hs-alg-1",
+      "code": "HSA-CED.A.1",
+      "title": "Create equations in one variable",
+      "standard": "Common Core",
+      "objective": "Create equations and inequalities in one variable and use them to solve problems.",
+      "prerequisites": []
+    },
+    {
+      "id": "hs-alg-2",
+      "code": "HSA-REI.B.3",
+      "title": "Solve linear equations and inequalities",
+      "standard": "Common Core",
+      "objective": "Solve linear equations and inequalities in one variable.",
+      "prerequisites": ["hs-alg-1"]
+    },
+    {
+      "id": "hs-fun-1",
+      "code": "HSF-IF.B.4",
+      "title": "Interpret functions",
+      "standard": "Common Core",
+      "objective": "Interpret key features of functions represented algebraically or graphically.",
+      "prerequisites": ["hs-alg-2"]
+    },
+    {
+      "id": "hs-geo-1",
+      "code": "HSG-CO.D.12",
+      "title": "Geometric constructions",
+      "standard": "Common Core",
+      "objective": "Make formal geometric constructions with tools and technology.",
+      "prerequisites": []
+    }
+  ],
+  "questions": [
+    {
+      "id": "q-1",
+      "skillId": "hs-alg-1",
+      "prompt": "Write an equation for: three more than a number is 11.",
+      "difficulty": 1,
+      "answer": "x + 3 = 11"
+    },
+    {
+      "id": "q-2",
+      "skillId": "hs-alg-2",
+      "prompt": "Solve: 2x - 6 = 10",
+      "difficulty": 2,
+      "answer": "x = 8"
+    },
+    {
+      "id": "q-3",
+      "skillId": "hs-alg-2",
+      "prompt": "Solve inequality: 3x + 2 > 11",
+      "difficulty": 2,
+      "answer": "x > 3"
+    },
+    {
+      "id": "q-4",
+      "skillId": "hs-fun-1",
+      "prompt": "For f(x)=2x+1, what is f(4)?",
+      "difficulty": 1,
+      "answer": "9"
+    },
+    {
+      "id": "q-5",
+      "skillId": "hs-geo-1",
+      "prompt": "How many degrees are in a triangle?",
+      "difficulty": 1,
+      "answer": "180"
+    }
+  ]
+}
